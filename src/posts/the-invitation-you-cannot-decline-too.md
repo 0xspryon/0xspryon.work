@@ -1,28 +1,28 @@
 ---
-title: 'The Invitation You Cannot Decline too'
-titleHtml: 'The Invitation You Cannot Decline <em>too</em>'
-summary: "The same queue-saturation bug as last time, in a newsroom's editorial workflow. The victim's list was paginated, so I stopped attacking the victim and attacked my own list instead."
-standfirst: 'They paginated the list the victim reads. They forgot the one the attacker reads.'
+title: 'The Invitation You Cannot Decline: Part Two'
+titleHtml: 'The Invitation You Cannot Decline: <em>Part Two</em>'
+summary: "A newsroom had protected recipients from oversized invitation lists, but the sender could request their entire history at once. That was enough to exhaust the server's workers."
+standfirst: 'The incoming list had a page-size limit. The outgoing list let me choose my own.'
 date: '2026-12-16'
 tag: 'WRITEUP'
-readingMinutes: 12
+readingMinutes: 8
 status: 'DISCLOSED'
 chip: 'WRITEUP'
 ---
 
 ## 01_THE_SAME_NEWSROOM
 
-This is the digital news publisher from [One GET, One Read](/writing/one-get-one-read/). Different bug, same building.
+This is another finding at the digital news publisher from [One GET, One Read](/writing/one-get-one-read/).
 
-It is also the same bug as [The Invitation You Cannot Decline](/writing/the-invitation-you-cannot-decline/), wearing different clothes, which is why this post is thin on the mechanics. The memory arithmetic, the per-row costs, why an unbounded list is a loaded weapon pointed at whoever reads it — all of that is in the other one and I am not going to repeat it. What is worth writing down is the part that was different, because the difference is where the interesting thinking had to happen.
+It followed the same pattern as [The Invitation You Cannot Decline](/writing/the-invitation-you-cannot-decline/): collaboration requests accumulated in a list, and reading too many at once exhausted memory. That post covers the memory measurements. Here, the interesting part was finding a different route to the same failure.
 
-I went looking for this *because* of the other one. Having just spent a fortnight on a co-researcher invite list that anybody could append to, I had the shape in my head, and a feature I had walked past months earlier suddenly looked like the same animal.
+I'd just spent a fortnight investigating co-researcher invitations on the other platform. When I returned to the newsroom, a feature I'd passed over months earlier caught my attention.
 
 ## 02_THE_PULL_REQUEST_IN_A_NEWSROOM
 
-Three kinds of user. **Field agents** go to where the thing happened. **Desk agents** sit in the office and turn what came back into publishable copy. The **chief editor** approves.
+The workflow involved three roles. **Field agents** reported from the scene and drafted articles. **Desk agents** edited the drafts into publishable copy. The **chief editor** approved publication.
 
-An article moves through them in one direction.
+An article moved through them like this:
 
 ```text:FLOW
 field agent -> drafts the article
@@ -38,52 +38,48 @@ field agent -> drafts the article
             (field agents may also go direct)
 ```
 
-If you write software, you already know this flow. It is a pull request. You finish your work, you open a PR at a reviewer, the reviewer gets access through that PR, and when they are satisfied they approve and it merges. The newsroom version has three tiers instead of two and the artefact is an article instead of a diff, but the mechanic is identical: **a request for collaboration is how work and the right to touch that work move from one person to the next.**
+It reminded me of a pull request: finish a draft, ask someone to review it, and publish once it's approved. The newsroom added an access step. Each recipient had to accept the invitation before they could work on the article.
 
-Which means an invitation here is not a courtesy. It is the transport. Nothing moves without one, and nothing moves until the recipient accepts it.
+Invitations were therefore a required part of the editorial process. Blocking them could stop an article from reaching publication.
 
 ## 03_THE_DEAD_END
 
-The obvious attack is the one from last time. Flood somebody's incoming invitations until the page that lists them cannot be rendered or cannot be served, and the article stops moving.
+I first tried the idea from the previous platform: could enough incoming invitations break the recipient's list and stop them working?
 
-That did not work, and it did not work for the right reason. **The incoming list was paginated, server-side, defaulting to a hundred entries per page.** Not a client-side slice of a full result set — the real thing, with a bound the server actually applied. Whatever I wrote into a desk agent's queue, they were only ever going to fetch a hundred rows of it.
+The incoming list was already paginated on the server, with a default of one hundred entries per page. The server bounded the result set before returning it, so a growing queue didn't force the recipient to load everything.
 
-Which is the correct fix, shipped before anybody reported anything. The victim-facing surface was closed.
-
-So I sat with it for a while, because the underlying property had not gone anywhere: I could still create an unbounded number of these things. The rows still existed. Somebody still had to be able to read them.
-
-Just not the victim.
+That ruled out the path I'd used before. I left it alone for a while, then came back to a detail that still bothered me: I could keep creating invitations. They were stored somewhere, and the recipient wasn't the only person who could read them.
 
 ## 04_THE_OTHER_LIST
 
-Every one of these invitations has two ends, and I had been staring at the wrong one.
+I had overlooked the sender's view.
 
-The platform gives the **sender** a view of every collaboration request they have issued, with its current state — pending, accepted, declined. Useful, obviously. A field agent who has filed six drafts this week wants to know which ones the desk has picked up and which are sitting untouched, and a declined one usually means the draft did not clear the bar for a first pass.
+Senders could list every collaboration request they'd issued and see whether it was pending, accepted, or declined. A field agent used that view to see which drafts the desk had picked up and which still needed attention.
 
-That list was paginated too. Same component, same look, same two parameters.
+That list also used pagination:
 
 ```text:PAGING
 GET /collaborations/sent?page=1&page_size=20
     (the UI sends 20; nothing on the server caps it)
 ```
 
-**The difference was that nothing on the server enforced it.** `page_size` was read, used, and never bounded. The UI asked for 20 because the UI was written to ask for 20. There was no ceiling behind it.
+But the server accepted `page_size` without an upper bound. The interface requested 20 rows; a direct request could ask for as many as I wanted.
 
-So the question stopped being *how do I make the victim read something enormous* and became *how do I make myself read something enormous*. Which is a much easier question, because I control both halves of it: I decide how many rows exist, and I decide how many of them to ask for.
+I didn't need to make the recipient load an oversized list. I could create the rows and then request them through my own account.
 
 ## 05_SET_THE_PAGE_SIZE_TO_A_MILLION
 
-Create a very large number of collaboration requests. They do not need to go to one person — they can be sprayed across every recipient the platform will accept, which also makes them look less like an attack and more like a prolific colleague. Then ask for all of them at once.
+A large collection of outgoing invitations was enough. They could be addressed to different recipients and still appear together in the sender's history. Requesting that full history looked like this:
 
 ```text:KILL
 GET  /collaborations/sent?page=1&page_size=1000000
 ```
 
-One request. One dead worker.
+Reading the oversized result set exhausted a worker's memory.
 
-This is where it diverged from the other platform in the way that mattered. **There was no respawn.** On the bug bounty platform the orchestration simply scheduled a replacement worker and the service stayed up, which is what cost that report its severity. Here the worker died and stayed dead.
+The important difference from the bug bounty platform was recovery. There, dead workers were replaced automatically and the service stayed up. **Here, workers weren't automatically restarted.**
 
-There were ten of them, with the reverse proxy distributing requests across the pool. So the arithmetic is not subtle:
+Triage later told me there were ten workers, with the reverse proxy distributing requests across them. That made the potential impact much wider:
 
 ```text:ARITHMETIC
   10 workers, round-robin at the proxy
@@ -92,71 +88,71 @@ There were ten of them, with the reverse proxy distributing requests across the 
                         ->  nobody can use the application
 ```
 
-Ten requests. Not ten thousand, not a sustained flood, not anything that looks like volumetric traffic. Ten well-formed, authenticated, individually reasonable-looking GETs against an endpoint the application published for exactly this purpose.
+Once enough rows existed, ten oversized reads could exhaust the pool. It didn't require a sustained flood of traffic.
 
-I should be honest about how much of that I knew at the time. **I did not establish the worker count or the respawn behaviour by testing it — I was told afterwards, when the report came back.** What I had was one endpoint that would accept any `page_size` I gave it and a reason to believe that was bad. The rest of the picture arrived with the triage.
+I didn't test the ten-worker failure myself. The worker count and lack of automatic restarts came from triage after submission. My initial report was based on the unbounded `page_size` and the memory cost of reading the accumulated rows.
 
 ## 06_THE_RATE_LIMIT_THAT_WAS_NOT
 
-None of the above works if you cannot create the rows, and they did have a control for that. It was simply the wrong control, in two separate ways.
+Accumulating those rows should have been the difficult part. The application had a rate limit, but it wasn't designed around this workflow.
 
-**It was global rather than per-resource.** The limit was on requests to the application, not on creation of any particular thing, so it was not sized around the cost of what it was gating. A field agent got 200 requests per 24 hours from their address.
+The limit covered application requests generally, rather than invitation creation specifically. A field agent's address received an allowance of 200 requests per 24 hours, regardless of the cost of each operation.
 
-**And office staff were effectively exempt**, because they came in over the company VPN, which carried a far higher allowance. The restriction was shaped around the threat model "someone is hammering us from outside" rather than "someone with a legitimate account is creating a million of something".
+Office staff used the company VPN, which had a much higher allowance. The limits seemed intended to control outside traffic, with little protection against a legitimate account accumulating a huge number of invitations.
 
-Then the keying, which is where it came apart. The limit bucketed on the **exact address**: `/32` for IPv4, `/128` for IPv6. One address, one bucket, one allowance of two hundred.
+The more useful flaw was how requests were counted: **each exact IP address had a separate allowance**, using `/32` for IPv4 and `/128` for IPv6.
 
-That is a perfectly reasonable rule right up to the moment somebody has more than one address. A `/64` is the standard minimum a provider hands an end site, so renting the cheapest VPS from anyone who does IPv6 properly puts something on the order of eighteen quintillion addresses in your hands. Because the bucket is the address and not the prefix they sit behind, every one of them arrives with its own untouched allowance.
+An IPv6 `/64` contains roughly eighteen quintillion addresses. For someone with access to such a prefix, changing the source address meant getting a fresh allowance. The limiter didn't group addresses by prefix or tie the allowance to the account creating the invitations.
 
-Two hundred requests a day became as many as I cared to make, from an address space that costs a few euros a month.
+The nominal 200-request daily limit therefore did little to constrain invitation creation across multiple IPv6 addresses.
 
-Credit where it is due: **this half, the AI found.** Point a model at a rate-limiting scheme and ask it where the keying goes wrong and it will tell you, quickly and correctly, because that is a pattern-matching problem over a well-documented space. Hold that thought for section 08.
+The AI found this part. Once I showed it the rate-limiting scheme, it quickly identified the IPv6 issue. That was useful help, and quite different from my experience getting it to investigate the invitation workflow.
 
 ## 07_WHAT_IT_WAS_WORTH
 
-It triaged as a **high** and paid accordingly.
+The report was rated **high** and paid accordingly.
 
-Not a critical, and their reasoning was that they have alerting which would fire as workers started dying, so somebody would be looking at it well before the pool emptied. I did not push back. I had no instrumentation on their side, no evidence about response times, and nothing to argue with except my own preference for a bigger number. Arguing a severity you cannot evidence is how you spend credibility you will want later.
+The team didn't rate it critical because alerts would fire as workers died, giving staff a chance to intervene before the pool emptied. I didn't push back. I had no evidence about their alerting or response times that would support a higher rating.
 
 ## 08_THE_SHAPE_WORTH_HUNTING
 
-This is the part I actually want to write down, because the bug is not interesting on its own. The *shape* is, and I have now found it twice in two unrelated applications inside a month.
+Finding this twice in unrelated applications within a month changed what I look for.
 
-The question I ask now is: **is there a feature here that lets me put things into a queue somebody else has to read?**
+I now ask: **can one user keep adding work to a list another user has to read?**
 
-Collaboration requests. Pull requests. Those are the two I have in hand, but the pattern is not rare once you know its outline, and it tends to show up wherever one user's action creates work in another user's inbox:
+Collaboration and review requests are good places to start. Other features worth examining include:
 
-- **Calendar invitations.** Anybody who knows your address can write an event into your calendar. Your client then fetches a date range.
-- **Approval queues.** Expense reports, leave requests, purchase orders. A subordinate enqueues, a manager's view aggregates, and the manager cannot refuse delivery.
-- **Abuse and moderation reports.** Any user can enqueue, and the people who must drain the queue are a small, fixed set.
-- **"Shared with me."** Any account can share a document at any account, and the recipient's listing grows without their consent.
+- **Calendar invitations.** An invitation may add an event the recipient's client has to fetch.
+- **Approval queues.** Expense reports, leave requests, and purchase orders accumulate in a manager's view.
+- **Abuse and moderation reports.** Many users can submit work to a small moderation team.
+- **"Shared with me."** Sharing a document may add an entry to another account's list without its owner's consent.
 
-In each of those, the write is cheap, the write is somebody else's, and the read is unavoidable.
+For each one, I want to know who can create entries, how many they can create, and which views eventually read them.
 
-Then I grade it on who actually suffers, because this is where most instances of the pattern die:
+Then I check where the cost lands:
 
-**One, the server.** A worker goes down. At any company with a competent deployment pipeline this is close to a non-event — something notices and replaces it, and all you have is a slow endpoint. That is what happened on the other platform and it is why that report was a medium.
+**The server.** Can a read exhaust a worker? Does the worker restart, and what happens to requests while it recovers? On the bug bounty platform, automatic replacement limited the wider outage. In the newsroom, the lack of restarts made the same failure more serious.
 
-**Two, the client.** Can I make the queue so large that the recipient's browser chokes on rendering it? This one is increasingly rare, because anything built with care paginates a list that can grow. The previous target had not, which is the only reason that bug had teeth.
+**The client.** Can the recipient's browser load and render the list? The bug bounty platform returned everything, which broke the account page. The newsroom bounded the incoming list and avoided that problem.
 
-**Three, and this is the real lesson: is there an endpoint where one request of mine multiplies the work the application must do later, by a factor I choose?**
+**Other readers of the same data.** What can the sender, an administrator, or an export endpoint request? The recipient's view may have a sensible limit while another route exposes the entire collection.
 
-That third framing is the one that generalises. The million rows I created were not the attack. They were *ammunition*, loaded once, cheaply, in advance. The attack was the single request afterwards that asked the application to pick all of it up at once — and the critical property is that the cost of my write and the cost of the resulting read are not related to each other at all. I pay once. The application pays every time anybody asks for the result.
+The stored rows made each oversized read expensive. Creating them took work once, but the application paid the cost of reading them on every request. That separation between creating data and triggering work on it was what I'd missed when I first looked at the feature.
 
-Pagination on the victim's side protects the victim. It does nothing about an endpoint that hands the attacker the same multiplier and lets them aim it at the server.
+Protecting the recipient's list was a good fix for that view. The sender's endpoint needed its own enforced page-size limit.
 
 ## 09_WHAT_I_TOOK_AWAY
 
-Second time in a month, same experience: **I could not get the AI to find this.**
+For the second time in a month, I couldn't get the AI to find the workflow bug.
 
-Not for want of trying, and not because it was lazy. It explored, it was fast, it was thorough, and it was thorough in entirely the wrong place — working through injection classes and the familiar top-ten rotation against a feature whose defect had nothing to do with any of them. In the end I described the vulnerability almost completely and it agreed with me, which is worth approximately nothing.
+It explored the application and tested familiar injection classes, but didn't connect invitation creation to the cost of reading the list. I eventually described most of the vulnerability before it followed the reasoning. By then, its agreement wasn't much help.
 
-But note what it *was* good for, because the contrast is the useful part. The IPv6 keying flaw in section 06 it found more or less instantly. That is a known weakness in a known mechanism with thousands of public writeups behind it, and the model behaved exactly as you would hope.
+The IPv6 rate-limit flaw was a different experience. It recognised a known weakness quickly and saved me time.
 
-The difference is not difficulty. The rate-limit bypass is arguably the more technical of the two. The difference is that one of them is a *recognition* problem and the other is a *modelling* problem. You cannot pattern-match your way to "a request for collaboration is a write primitive aimed at a stranger's queue, and there is a second endpoint that lets me detonate it myself". You have to build a model of what the application is for, notice which of its features let one user create obligations for another, and then ask what happens when that is done a million times.
+My impression is that recognising the rate-limit pattern came more easily than reasoning about the application as a whole. The invitation bug required following who could create state, who could read it, and what happened as it accumulated. In these two investigations, I had to do that work myself.
 
-Current models do the first thing superbly and the second thing poorly. I do not have a satisfying explanation for why.
+I don't know how far that observation generalises. It does tell me where my agents currently need more direction.
 
-What I do have is a conclusion I am acting on. Application-level denial of service through logic abuse is a category where human expertise still carries the work, and categories like that have a short shelf life. So I am specialising in it now, while the edge is there to be had.
+For now, I'm spending more time on application-level denial of service through logic abuse. I've found useful bugs there that my agents passed over, and I want to get better at spotting them.
 
-Six months, I said last time. The clock is still running.
+I gave that advantage six months in the previous post. We'll see how that prediction ages.

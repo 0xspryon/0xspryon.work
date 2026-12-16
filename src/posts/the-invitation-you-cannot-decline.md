@@ -1,26 +1,26 @@
 ---
 title: 'The Invitation You Cannot Decline'
 titleHtml: 'The Invitation You <em>Cannot Decline</em>'
-summary: "A co-researcher invite list that anyone could append to, nobody could prune, and the victim could not avoid loading. The browser went first. The worker followed."
-standfirst: 'Three handles in a form field, persisted forever, rendered on the first screen after login.'
+summary: "Anyone could add co-researcher invitations to another account, and the recipient had no way to delete them. Enough invitations broke the page they needed to accept or decline."
+standfirst: 'Anyone could add to your invitation list. You had to load the whole thing every time you logged in.'
 date: '2026-12-15'
 tag: 'WRITEUP'
-readingMinutes: 21
+readingMinutes: 15
 status: 'DISCLOSED'
 chip: 'WRITEUP'
 ---
 
 ## 01_THE_PLATFORM
 
-The target was a self-hosted bug bounty platform. Researchers file reports, and when more than one person worked a finding, the submitter names the others as co-researchers. Named researchers get credit, a place on the public report, and an equal share of the bounty, paid out to each of them separately.
+The target was a self-hosted bug bounty platform. When several researchers work on a finding, the person submitting it can name the others as co-researchers. Each gets credit on the public report and an equal share of the bounty, paid separately.
 
-Credit is not a courtesy here, it is platform state. Severity pays into a points table, those points drive a rank ladder that runs Recruit, Operator, Hunter, Elite, Legend, and some of what hangs off a report cannot be re-awarded later by anybody: first blood on a target happens once, ever.
+That credit affects your account. Reports earn points based on severity, and those points determine your rank: Recruit, Operator, Hunter, Elite, Legend. Some rewards are one-offs, such as first blood on a target. Missing one cannot always be sorted out later.
 
-So the platform is careful to tell an invited researcher what is actually at stake, in its own words, on the invitation itself: nothing is credited to you, shown publicly, or paid until you confirm. Three separate things, all waiting on one click. A developer comment in the client puts it harder than the interface does, calling an unanswered invitation not a notification but a blocker.
+The invitation explains that you receive no credit, public acknowledgement, or payment until you confirm. A comment in the client source even calls an unanswered invitation a blocker. Accepting it is part of getting paid.
 
 ## 02_NAMING_A_COLLABORATOR
 
-A report is one JSON POST. Most of the body is what you would expect, and one field is not.
+A report is submitted in one JSON POST. The field I was interested in was `collaborators`.
 
 ```http:SUBMIT
 POST /api/aarme/report HTTP/2
@@ -37,17 +37,17 @@ Cookie: session=REDACTED
  "lang":"en","hp":""}
 ```
 
-`collaborators` is comma-separated handles, three per report at most, and the server names the cap at you if you try for a fourth.
+`collaborators` takes comma-separated handles, with a maximum of three per report. Try a fourth and the server returns an error explaining the limit.
 
-The response is one key.
+The response contains a reference:
 
 ```json:RESPONSE
 {"ref":"XX-2026117-aaaaaa-bbbbbbbbbb"}
 ```
 
-**And this is the part that matters for everything below: naming a collaborator writes a row to the database.** Not a queued notification, not an email, not a transient. A persisted row in each named account's collaborations table, created at submission time, with no consent step in front of it and no expiry behind it. One report naming three handles writes three rows into three strangers' accounts. The submitter decides how many rows exist. The recipients find out by looking.
+Naming a collaborator immediately creates a database row in that account's collaborations list. The recipient doesn't have to agree first, and the row has no expiry. One report naming three handles adds an invitation to each of three accounts, even if the submitter has never worked with any of them.
 
-Which they do on their next login, because the row comes straight back out:
+Those invitations are fetched on the recipient's next login:
 
 ```http:LISTING
 GET /api/aarme/account/collaborations HTTP/2
@@ -64,11 +64,11 @@ HTTP/2 200
   "title":"[TEST SUBMISSION - please disregard] ..."}]}
 ```
 
-Eight keys, and three of them, `title`, `severity` and `target`, are whatever the submitter typed into their own form. The recipient's panel renders them as given.
+Three of the eight fields, `title`, `severity` and `target`, come from the submitter's form and appear in the recipient's panel.
 
 ## 03_WHAT_DECIDING_MEANS
 
-Acting on a row is a second request, and it is the hinge the whole report turns on.
+Accepting or declining an invitation takes a second request:
 
 ```http:DECIDE
 POST /api/aarme/account/collaborations/decide HTTP/2
@@ -79,47 +79,47 @@ Cookie: session=REDACTED
 {"ref":"XX-2026117-aaaaaa-bbbbbbbbbb","decision":"accept"}
 ```
 
-Two fields, and exactly three failures: `identity_required`, `report_already_decided`, and `sanctioned`.
+The request takes two fields. The endpoint's three error codes were `identity_required`, `report_already_decided`, and `sanctioned`.
 
-Accepting is what converts a name in somebody else's form into your own credit. Until it happens you are not on the report, not on the public profile, not on the Hall of Fame page, not in the points table, and not payable. The invitation is not an announcement that you have been credited. It is the gate in front of being credited, and the gate only opens from the inside.
+Until you accept, your contribution doesn't appear on the report, your public profile, the Hall of Fame, or the points table. You aren't eligible for payment either. Only the invited researcher can confirm their participation.
 
-Declining is the other half, and it matters more than it sounds. A legitimate researcher who was named by mistake, or by someone they do not want to be associated with, declines. That is the whole of their control over what other people attach to their account.
+Declining matters too. Someone might name you by mistake, or you might want no association with their report. Declining was the only control you had over invitations other people sent you.
 
-`report_already_decided` is the only thing in the flow resembling a limit, and it is a state gate rather than a clock: you can confirm while the report is still under review, and not after. It bounds **when** a row can be acted on. It bounds nothing whatsoever about **how many** rows there are.
+`report_already_decided` means you can confirm only while the report is under review. It limits when you can act on an invitation, but places no limit on how many invitations your account can hold.
 
-So both outcomes, accept and decline, require the victim to reach a button. Hold that thought.
+Through the interface, both accepting and declining require you to reach a button in the invitations panel.
 
 ## 04_FOUR_PROPERTIES
 
-I did the usual pass first. Access control on the decide endpoint, IDOR on the refs, mass assignment on the profile. The authorization was solid.
+I started with the usual checks: access control on the decide endpoint, IDOR on the references, and mass assignment on the profile. I found no authorization issues.
 
-So I went and read what the list did instead, and found four things that were individually boring.
+Then I looked at how the list worked. Four details stood out:
 
 - **Anyone could append to it.** Three rows per submission, written into accounts that never agreed to anything.
 - **It was unpaginated.** `?limit=1`, `?page=1&per_page=1`, and `?offset=1` all returned a byte-identical response. No `LIMIT` reached the query.
 - **Invitations never expired.** No TTL field, no expiry logic, nothing time-based anywhere in the decide endpoint's error vocabulary.
 - **Declining did not delete.** It recorded a decision and left the row exactly where it was.
 
-That last one I confirmed by accident. An invitation one of my accounts had declined on 12 October was still being returned on 17 November, 36 days later, sitting in the response body with `status: "declined"`.
+I confirmed the last point by accident. An invitation one of my accounts had declined on 12 October was still in the response on 17 November, 36 days later, with `status: "declined"`.
 
-There was a fifth thing, and it is the one that made the other four hard to notice. The client fetched the entire list and then filtered it in the browser, keeping the pending rows and the accepted ones that carried a reward share, discarding the declined ones *after* they had already crossed the wire. **The server paid for every row. The victim was shown a subset.** The rows costing them memory were mostly rows they would never see.
+The client also hid part of the problem. It fetched the entire list, then kept only pending invitations and accepted ones with a reward share. Declined rows were filtered out in the browser, after the server had fetched and serialised them. A tidy-looking panel could still have a growing response behind it.
 
-Net: from the recipient's side this list was append-only, written by third parties, unbounded, and unprunable. **The number of rows in your account was a number other people set.**
+Other people could keep adding rows to your account. You couldn't remove them, and every page load fetched them all.
 
 ## 05_FINGERPRINTING_BEFORE_I_COULD_BUILD_ANYTHING
 
-At this point I knew the shape of the bug and had no intention of proving it where it lived. Reaching the row counts involved means filling somebody's triage queue with junk, and that is the behaviour that gets a researcher removed from a platform rather than paid by one.
+I had enough to suspect a denial of service, but testing it on the live platform would have meant filling the triage queue with junk. I built a local replica instead.
 
-So: a replica. But a replica is only evidence if it is the same shape as the thing it stands in for, and that meant establishing what the thing actually was rather than what I assumed it was.
+First I needed to establish as much of the stack as I could, so the replica would be useful evidence.
 
-The static tier names itself, which is the easiest win anybody gets all year. A directory request with `autoindex off` returns nginx's own generated error page, with nginx's own signature in it.
+The static tier was easy to identify. A directory request with `autoindex off` returned an nginx error page, complete with its signature:
 
 ```text:FINGERPRINT
 GET /_astro/   ->  403 Forbidden, 146 bytes
                    ... <hr><center>nginx</center> ...
 ```
 
-I did not want to rest on a string in an error page, so the ETags corroborate it independently. nginx emits `hex(mtime)-hex(size)`. Werkzeug's `send_file` emits decimal `mtime.usec-size-inode`. They are not confusable, and both tiers were present on the same host:
+The ETags provided another clue. nginx uses `hex(mtime)-hex(size)`. The API's file responses matched Werkzeug's `send_file` format, with a decimal modification time, file size, and path checksum:
 
 ```text:ETAGS
 nginx, static tier
@@ -130,24 +130,24 @@ nginx, static tier
 
 Werkzeug, API tier
   ETag: "1791251804.7001626-735-535760373"
-         mtime.usec        size  inode
+         mtime            size  path checksum
 ```
 
-Both halves of the static ETag reconcile exactly against headers in the same response, so that is nginx and not a guess. The API tier is Flask behind Werkzeug. The 404 page agrees: `Content-Type: text/html` with no `charset`, which is nginx's default types map, where Werkzeug always appends `; charset=utf-8`.
+Both parts of the static ETag matched the headers in the same response. The 404 page also returned `Content-Type: text/html` without a charset, consistent with nginx serving it. Together, these observations pointed to an nginx static tier and a Flask/Werkzeug API.
 
-A detail I got for free and enjoyed more than I should have: the third field of that Werkzeug ETag is a real `st_ino`. Object stores do not have inodes. So the avatar store is a POSIX filesystem rather than S3, and every reader is quietly handed an inode number.
+The path checksum is worth being careful about. [Werkzeug's implementation](https://github.com/pallets/werkzeug/blob/3.1.3/src/werkzeug/utils.py) derives it from the file path, so it doesn't expose an inode number or establish what kind of storage sits behind the application.
 
-The deployment shape came from somewhere else entirely. The account activation mail relays through authenticated Google Workspace SMTP, and Google stamps the submitting client's address into a `Received:` header that survives all the way to the recipient. That header carried an RFC1918 address inside Docker's default bridge pool, which is how I learned the application is containerised, and a public address in Hetzner's Helsinki range, which is the origin behind the edge.
+Account activation mail supplied another clue. It relayed through authenticated Google Workspace SMTP, and a `Received:` header exposed both a private address in Docker's default bridge range and a public address in Hetzner's Helsinki range. That suggested a containerised deployment and a possible origin address behind the edge.
 
-**And here is the part I could not establish.** Nothing I could observe from outside tells you which WSGI server sits in front of Flask or how many workers it runs. The replica uses gunicorn sync workers in a container with a hard memory cap because that is the common shape for this stack, not because I proved it. That is an assumption, it is load-bearing, and the right way to handle a load-bearing assumption in a report is to write it down as one rather than let a reader mistake it for a measurement.
+I couldn't establish which WSGI server ran Flask or how many workers it had. For the replica, I chose Gunicorn sync workers in a container with a hard memory cap. That choice affects the failure thresholds below, so those numbers need to be read as replica measurements.
 
-What I could do was calibrate. I seeded the replica and tuned it until a two-row response was **664 bytes against the live route's 664**. Same pipeline the real one uses: fetch everything, build a list of dicts, serialise the lot into a buffer, nothing streamed.
+I calibrated what I could. A two-row response from the replica was **664 bytes, matching the live route**. The replica fetched all rows, built a list of dictionaries, and serialised the whole list into a buffer before sending it.
 
 ## 06_THE_BROWSER_GOES_FIRST
 
-Everything above is setup. Here is the actual failure, and it starts in the victim's browser, because that is where the cheapest damage is.
+The browser failed at lower submission counts than the server.
 
-The client built one HTML string containing every pending row by concatenation, assigned it to `innerHTML` in a single operation, and then bound **two event listeners per row**.
+The client concatenated every pending row into one HTML string, assigned it to `innerHTML`, and attached two event listeners per row.
 
 ```text:PSEUDO
 // invitations panel, on the account overview
@@ -170,9 +170,9 @@ host.querySelectorAll('[data-collab]')
     .forEach(b => b.addEventListener('click', ...))
 ```
 
-I had claimed in the first draft of the report that a large enough list would hang or kill the tab. I had worked that out from the per-row markup size, which is not the same thing as knowing it, and it turned out to be wrong in a way worth recording.
+In my first draft, I predicted that a large list would hang or kill the tab based on the markup size per row. I hadn't measured it yet. When I did, the browser held up much longer than I expected.
 
-So I rebuilt that exact path in a harness and timed it. **686 bytes and 7 DOM nodes per row.**
+I rebuilt the rendering path in a harness and timed it, using **686 bytes and 7 DOM nodes per row**:
 
 ```text:MEASURED
   rows      render    the account page is
@@ -183,35 +183,31 @@ So I rebuilt that exact path in a harness and timed it. **686 bytes and 7 DOM no
   600,000   39.87 s   frozen, and still alive
 ```
 
-It does not crash there. At 600,000 rows it survived 412 MB of HTML, 4.2 million DOM nodes and 626 MB of heap, took forty seconds, and clamped the panel at exactly 33,554,432 pixels, which is Chromium's layout ceiling.
+At 600,000 rows, the tab was still alive. It took about forty seconds to handle 412 MB of HTML, 4.2 million DOM nodes and 626 MB of heap. The panel stopped growing at 33,554,432 pixels, Chromium's layout ceiling.
 
-Keep going and it stops surviving, in two distinct ways. From about **782,610 rows** the concatenation exceeds V8's maximum string length and throws `RangeError: Invalid string length`. That throw lands inside a promise callback, so it surfaces as an unhandled rejection and the panel simply never appears. No rows, no error, no explanation. Push further still and the array of row strings alone runs into the gigabytes, the heap goes, and Chrome kills the renderer outright.
+At about **782,610 rows**, concatenation exceeded V8's maximum string length and threw `RangeError: Invalid string length`. The exception became an unhandled promise rejection, and the panel never appeared. At still higher counts, the row strings consumed gigabytes of memory and Chrome killed the renderer.
 
-Large numbers, and for a while I treated them as the honest ceiling on how bad this got. They are not. Every row in that ladder was an ordinary-width row, and I had never thought to ask how wide a row was allowed to be.
+Those counts looked impractical for an attacker. But I'd tested only ordinary-sized rows. I hadn't checked how long a title could be.
 
-The answer, established later on a separate hunt, is that **`title` had no maximum length at all.** The only thing bounding it was a middleware cap on the size of the whole request, at 5 MB. So one submission can carry a title of roughly 4.9 MB, stay inside the cap, and be accepted — and every one of those bytes is concatenated into the string the victim's browser is asked to build.
+During a separate investigation, I found that **`title` had no length limit**. Only the 5 MB cap on the entire request bounded it. A title of roughly 4.9 MB could be accepted, and all of it ended up in the HTML string the browser had to build.
 
-At that width the ladder collapses. The tab was OOM-killed at **2,041 submissions.**
+With titles that large, the tab was killed for running out of memory at **2,041 submissions**.
 
-Two thousand. Not six hundred thousand. A number a single account reaches comfortably, against a victim who did nothing but log in.
-
-Net: long before anything server-side notices, the victim has a page that takes five seconds, then forty, then never finishes. And the buttons they need in order to decline are inside the thing that will not render.
+That made the attack much more plausible for a single account. The recipient only had to log in. Their page would try to render the invitations, including the buttons they needed to decline them, and fail.
 
 ## 07_AND_THEN_THE_WORKER
 
-Now suppose the attacker does not stop there, and keeps writing rows.
+The server had a similar problem when reading the stored rows.
 
-The endpoint fetched the whole result set, built a list of dicts, then serialised the lot into a buffer before a byte went out. Nothing streamed. Each row costs roughly **1.7 KB of peak resident memory** on the way through, and that cost is paid per row regardless of how long the strings in it are. I checked that the other way round too: 4,000 moderately fat rows and 125,000 thin ones produce about the same response size, and only the thin ones killed the worker.
+The replica fetched the whole result set, built a list of dictionaries, and serialised everything before sending a byte. With narrow rows, peak resident memory grew by roughly **1.7 KB per row**. Row overhead mattered: 4,000 moderately wide rows and 125,000 narrow ones produced similar response sizes, but only the latter killed the worker.
 
-From which I concluded that row count was the lever and width was not, and said in the report that a title length cap would not have been much of a mitigation. That was true inside the range I had tested and wrong outside it, which is the most irritating way to be wrong. Once a single title can carry 4.9 MB, width stops being a rounding error and becomes the whole cost.
+I took that to mean row count mattered much more than field length, and initially argued that a title cap wouldn't help much. I'd generalised too far from my tests. At 4.9 MB per title, the strings themselves dominate the cost.
 
-On my replica, with a deliberately small 256 MiB budget, 150,000 thin rows exhausted the worker. Treat that as an artefact of two choices rather than a threshold: the budget, and the narrow rows I was feeding it. At 1.7 KB per row it scales with whatever the real worker gets, so more memory buys more requests and not immunity — and with 4.9 MB titles in play the row count needed falls by orders of magnitude, in the same direction and for the same reason it fell in the browser.
+With a deliberately small **256 MiB budget**, my replica's worker ran out of memory at 150,000 narrow rows. That threshold depended on the memory budget and test data. More memory would raise it; very long titles would lower it, as they had in the browser.
 
-When the server does go, it goes harshly. The kernel picks its victim by resident memory, and the worker holding a half-built response *is* the resident memory, so it is killed with the request still in flight.
+The worker was OOM-killed while building the response. The connection closed before a status line or error body arrived. In the client, the fetch rejected and the invitations panel never rendered. To the recipient, it looked much like the `RangeError` case: the rest of the account page loaded, but the invitations were missing.
 
-**The victim does not get a slow page, and they do not get a 500.** They get nothing. The connection closes mid-response with no status line to read and no error body for the client to do anything with. Their fetch rejects, the panel never renders, and the rest of the account page carries on as though the invitations section had never been part of it. Which is, note, indistinguishable from what the `RangeError` does to them.
-
-And then the part I actually cared about. The rows are **persisted**, so there is no hostile traffic to sustain. The respawned worker re-read the same stored set and died the same way:
+Because the rows persisted, the attacker didn't need to keep sending traffic. A replacement worker read the same data and died the same way:
 
 ```text:PERSISTENCE
 150,000 rows | 256 MiB | 4 workers
@@ -222,23 +218,21 @@ And then the part I actually cared about. The rows are **persisted**, so there i
   container  never left "running"
 ```
 
-Six ordinary reads, zero of them served, while the health check said everything was fine throughout. The victim's own page loads were the thing pulling the trigger, and the only way to clear it is to delete rows, which the victim cannot do.
+All six ordinary reads failed while the health check continued returning 200. The recipient's own page loads triggered the failure. Clearing the stored data would have helped, but the recipient had no way to delete it.
 
-I wrote all that up and sent it.
+I submitted the report. Triage confirmed the worker could be OOM-killed and supplied their own threshold: **around 4,000 submissions**.
 
-The triage response was the clarification that reframed it, and it came with a number of their own. Yes, the worker gets OOM-killed, and they confirmed where: **at around 4,000 submissions the worker died.**
+Against my browser result of roughly two thousand submissions, that put the browser failure first. The two thresholds came from different environments, but the client impact was already enough to make the panel unusable.
 
-Which settles the ordering from both sides. The tab goes at roughly two thousand, the worker at roughly four. The browser is the first thing to break, and in practice it is the only thing a victim ever sees break.
+The platform itself stayed up. Its orchestration replaced dead workers, although a fresh read of the affected account's list could kill the replacement too. I suspected Kubernetes, but couldn't confirm that.
 
-What it does not do is take the platform down. Their orchestration pipeline, which I suspect is Kubernetes, simply schedules a replacement. The victims kept visiting the page in the ordinary course of using the application, the kernel kept reaping the worker, and the platform kept standing one back up.
-
-I had spent my best effort on the one component in the system with a supervisor attached to it.
+I'd spent most of my effort measuring the component that could recover automatically. The recipient's broken account page was harder to dismiss.
 
 ## 08_THE_VICTIM_CANNOT_LOOK_AWAY
 
-This was the second vector, and the one I think made the report.
+Where the panel appeared made the browser impact worse.
 
-The invitations list is rendered as part of the account overview, which is the default view after login. It is not behind a tab. I watched it end to end with no navigation in between:
+The invitations list loaded on the account overview, the first view after login. I watched the full sequence without clicking anything:
 
 ```text:TRACE
 20:26:46   POST /account/login          200
@@ -247,60 +241,50 @@ The invitations list is rendered as part of the account overview, which is the d
 20:26:49   GET  /account/collaborations 200  <- no click
 ```
 
-Three seconds after signing in, unprompted. Whatever the list costs, the victim pays it on the first screen they are shown, every single time.
+The list was fetched three seconds after signing in. Every login incurred that cost.
 
-And the guard on that render path, in their own source, is a comment noting that it only runs for accounts that have a handle, which is also the only way to be invited. **Every account that can be targeted is an account that renders the payload.** There is no setting to turn it off and no habit that avoids it.
+The client rendered the panel for accounts with a handle, which was also the requirement for receiving an invitation. Every account that could be targeted would load the panel. There was no setting to disable it.
 
-Which closes the loop on section 03. Accept and decline both need a button. The button is inside the panel. The panel is the thing that breaks.
+That left the recipient stuck: the accept and decline buttons were inside the panel that couldn't load.
 
-There was nothing to warn them either. No email on invitation, no notification surface, and no count rendered anywhere: the pending total was computed twice in the client and used twice as a boolean, never displayed.
+They received no email or notification when invited. There wasn't even a visible invitation count. The client computed the pending total twice, but used it only as a boolean.
 
-One channel did exist, and it was not in the application at all. If you worked a finding with somebody and they told you afterwards that they had named you, you would know to expect an invitation. That is a real signal, and it is exactly the one I would have had myself.
-
-It is also useless, because the app had nothing to confirm it against. You could not see that you had been named. You were not told that you had been named. You would be looking at a page that simply did not mention it, with no way to tell a submission that never credited you from a credit you were never shown. Knowing to look does not help when looking is the thing that has been taken away.
-
-Everything else reduces to opening the account page and thinking the list looks longer than it should. And the page is the thing that breaks.
+A collaborator might tell you they'd named you on a report. In fact, that's how I would have known to check. But with the panel missing, the application gave you no way to confirm whether the invitation existed. You couldn't distinguish a submission that hadn't named you from an invitation you couldn't see.
 
 ## 09_WHERE_I_LOST_POINTS
 
-The decide endpoint takes `{ref, decision}` and nothing else. A victim who has the ref can accept or decline from curl and never load the panel at all. That is the escape hatch, it is real, and it is where the severity went.
+The decide endpoint takes only `{ref, decision}`. If you know the reference, you can accept or decline with curl without loading the panel. Triage treated that as a workaround, which affected the severity.
 
-The part I would argue harder now is where a ref was supposed to come from.
+Looking back, I would have spent more time on how the recipient was supposed to obtain that reference.
 
-For the invited researcher there was exactly one place it had ever appeared: the body of the listing response. No email, no notification, nothing out of band. Deny the listing and the ref is unobtainable by the only person entitled to use it.
+For the invited researcher, it appeared only in the listing response. If that request failed on the server, they couldn't retrieve it. If only the rendering failed, they might still recover it from the response using developer tools or curl.
 
-And the submitter could not supply it either. **The ref of an invitation they had created themselves was not shown anywhere in their own dashboard.** They knew they had named you. They had no way to read back the one string that would have let you act on it without the panel, so they could not pass it to you over any channel, however motivated either of you were.
+The sender's dashboard didn't show the reference either. The submission response did include it, as shown earlier, so a sender who saved that response could pass it on. Otherwise, the dashboard offered no way to recover it later.
 
-So the hatch exists in the API and in nobody's hands. Filling the listing hid the ref from the invited researcher and from the researcher who invited them, simultaneously, and neither party had a route to recover it.
-
-**It triaged as a medium.** The escape hatch is the reason, and I understand the reasoning. I think it is narrower than it looks.
+**The report was rated medium.** I understand the workaround argument, but it depended on having a reference that the interface no longer exposed. That was a practical limitation worth making clearer in the report.
 
 ## 10_THE_FIX
 
-Three changes closed it.
+The fix made three changes:
 
-**The listing is paginated.** That is the structural fix rather than a tuning one. No single response materialises the whole set any more, so neither the worker nor the renderer is ever handed a list whose length somebody else chose. The per-row costs I measured have not changed and did not need to. What changed is that nobody else picks how many rows arrive at once.
+**The listing is paginated.** Each response contains a bounded number of rows, limiting the work done by the server and browser on any one read.
 
-**Creating invitations is rate limited, keyed on the account.** That bounds the supply side, which is the half pagination does not touch.
+**Invitation creation is rate limited by account.** This limits how quickly a sender can fill someone else's list.
 
-**An invitation now sends a notification.** This is the one I am happiest about, and the only one of the three that answers section 09 rather than the memory. A notification is an out-of-band copy of the fact that you were named. Once it exists, burying the panel stops hiding the invitation from the person it belongs to, and whether anybody can obtain a ref no longer depends entirely on a route an attacker gets to fill.
+**Invitations now trigger notifications.** This is the change I was happiest about. Recipients can learn that they've been named without relying entirely on the invitations panel.
 
-Worth saying plainly, because the bug was never really about memory: the row count in your account is no longer a number other people set, and you are told when somebody adds to it.
+Other people can still send invitations, but they can no longer force your browser to load the entire history at once. You also get told when a new invitation arrives.
 
 ## 11_WHAT_I_TOOK_AWAY
 
-Applications are riddled with logic bugs. Not exotic ones. Ordinary ones, sitting in plain sight, inside features that work exactly as written and were simply never thought all the way through.
+This was an ordinary feature with an overlooked consequence. Someone could add rows to another account, those rows stayed there, and the application loaded all of them every time the recipient logged in.
 
-Finding this one needed no payload. No encoding trick, no parser confusion, nothing off the OWASP top ten. It needed street logic and the part of a computer science education that tells you what a string concatenation costs. Somebody can write a row into your account, nobody can take it out, and the page that shows it builds all of them at once. That is the whole bug. Written down, it is almost embarrassing how little cleverness is in it.
+Finding it meant following the invitation through its lifetime and asking who controlled each step. Once I wrote that down, the problem looked obvious. Getting there took longer.
 
-[As Keanu Reeves put it](https://www.goodreads.com/quotes/185468-the-simple-act-of-paying-attention-can-take-you-a): "The simple act of paying attention can take you a long way."
+I also struggled to get the AI to investigate the hunch. It kept testing XXE, XSS, SQL injection, and other familiar classes. When I finally described the denial-of-service path, it understood immediately, but by then I'd done the part I needed help with.
 
-Which brings me to the part I did not expect to be writing.
+In this investigation, the useful question was what an invitation allowed one user to do to another user's account. The model didn't ask that on its own. I'm spending more time hunting logic bugs and giving my agents more explicit instructions to look at workflows, ownership, and accumulated state.
 
-I had a hunch early. From that point on, short of explaining the denial-of-service vector outright, there was nothing I could do to get the AI to arrive at it. It kept reaching for the familiar shapes — XXE, XSS, SQLi, the whole run-of-the-mill rotation — and running them at a surface that had none of them. It was tireless about it, which is exactly the problem: a very fast search of the wrong space still comes back empty. In the end I laid the hunch bare, and it understood immediately where I was going. Understanding where I was going is not the same thing as getting there.
+For now, following that hunch is still something I do better myself. I give that advantage another six months. ;)
 
-So the conclusion I actually drew is narrower and more useful than "AI is bad at security". It is this: **unless an agent is explicitly primed to hunt logic bugs, logic bugs are the category where human expertise is still doing the work.** Models are extremely good at the classes they have seen ten thousand examples of. This was not one of those. Somebody had to notice that an invitation nobody asked for is a write primitive pointed at a stranger's account, and that somebody was not the machine.
-
-At least for the next six months. ;)
-
-If you enjoyed this one, read [the post that comes after it](/writing/the-invitation-you-cannot-decline-too/). Same bug, different clothes.
+I found a similar bug in a newsroom shortly afterwards. [The follow-up post](/writing/the-invitation-you-cannot-decline-too/) covers what changed when the recipient's list was already paginated.

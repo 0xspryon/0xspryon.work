@@ -102,7 +102,7 @@ Office staff used the company VPN, which had a much higher allowance. The limits
 
 The more useful flaw was how requests were counted: **each exact IP address had a separate allowance**, using `/32` for IPv4 and `/128` for IPv6.
 
-An IPv6 `/64` contains roughly eighteen quintillion addresses. For someone with access to such a prefix, changing the source address meant getting a fresh allowance. The limiter didn't group addresses by prefix or tie the allowance to the account creating the invitations.
+An IPv6 `/64` contains roughly eighteen quintillion addresses, and getting one is easy. Most VPS providers assign a whole `/64` to each server by default, often at no extra cost, because `/64` is the standard size for a single IPv6 subnet. Renting a cheap VPS is usually enough to have one. For someone with access to such a prefix, changing the source address meant getting a fresh allowance. The limiter didn't group addresses by prefix or tie the allowance to the account creating the invitations.
 
 The nominal 200-request daily limit therefore did little to constrain invitation creation across multiple IPv6 addresses.
 

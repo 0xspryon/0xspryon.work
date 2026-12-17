@@ -5,6 +5,7 @@ build
 .git
 .gitignore
 .claude
+.mcp.json
 .dockerignore
 Dockerfile
 README.md

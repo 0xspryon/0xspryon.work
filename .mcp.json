@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "dokploy": {
+      "command": "bunx",
+      "args": ["-y", "@dokploy/mcp@latest"],
+      "env": {
+        "DOKPLOY_URL": "https://cloud.0xspryon.work",
+        "DOKPLOY_API_KEY": "UqSzrXFtaduWMQdSaLkNiHVfCGDKBtOIqZWkUFxAXRmJiABzmNjOKepsmAdfavHk",
+        "DOKPLOY_TOOL_PRESET": "deploy"
+      }
+    }
+  }
+}

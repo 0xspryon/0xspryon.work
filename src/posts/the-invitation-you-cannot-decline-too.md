@@ -1,6 +1,6 @@
 ---
-title: 'The Invitation You Cannot Decline: too'
-titleHtml: 'The Invitation You Cannot Decline: <em>too</em>'
+title: 'The Invitation You Cannot Decline: Part Two'
+titleHtml: 'The Invitation You Cannot Decline: <em>Part Two</em>'
 summary: "A newsroom had protected recipients from oversized invitation lists, but the sender could request their entire history at once. That was enough to exhaust the server's workers."
 standfirst: 'The incoming list had a page-size limit. The outgoing list let me choose my own.'
 date: '2026-12-16'
